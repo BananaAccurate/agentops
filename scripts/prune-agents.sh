@@ -36,45 +36,61 @@ if [[ "$QUIET" == false ]]; then
     echo ""
 fi
 
-# Helper: list files to prune, sorted oldest first
+# Helper: delete (or, in a dry run, list) the given files and add them to the
+# summary. Runs in the current shell, so TOTAL_FILES survives; deletes in one
+# batch, and stats each file only when it prints that file's line.
+prune_files() {
+    local f size
+    [[ $# -eq 0 ]] && return 0
+    TOTAL_FILES=$((TOTAL_FILES + $#))
+    if [[ "$QUIET" == false ]]; then
+        for f in "$@"; do
+            size=$(stat -f%z "$f" 2>/dev/null || stat --format=%s "$f" 2>/dev/null || echo 0)
+            TOTAL_BYTES=$((TOTAL_BYTES + size))
+            if [[ "$DRY_RUN" == true ]]; then
+                echo "  would delete: $f ($(numfmt_size "$size"))"
+            else
+                echo "  deleted: $f ($(numfmt_size "$size"))"
+            fi
+        done
+    fi
+    if [[ "$DRY_RUN" == false ]]; then
+        printf '%s\0' "$@" | xargs -0 rm -f --
+    fi
+    return 0
+}
+
+# Helper: keep the newest $keep files in $dir, prune the rest (oldest first)
 prune_keep_newest() {
     local dir="$1"
     local keep="$2"
     local label="$3"
 
     if [[ ! -d "$dir" ]]; then
-        return
+        return 0
     fi
 
     local count
     count=$(find "$dir" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
 
     if [[ "$count" -le "$keep" ]]; then
-        [[ "$QUIET" == false ]] && echo "[$label] $count files — within limit ($keep). Nothing to prune."
-        return
+        if [[ "$QUIET" == false ]]; then
+            echo "[$label] $count files — within limit ($keep). Nothing to prune."
+        fi
+        return 0
     fi
 
     local to_delete=$((count - keep))
-    [[ "$QUIET" == false ]] && echo "[$label] $count files — keeping newest $keep, pruning $to_delete"
+    if [[ "$QUIET" == false ]]; then
+        echo "[$label] $count files — keeping newest $keep, pruning $to_delete"
+    fi
 
-    # List oldest files first (by modification time)
-    find "$dir" -maxdepth 1 -type f -print0 2>/dev/null \
-        | xargs -0 ls -t 2>/dev/null \
-        | tail -n "$to_delete" \
-        | while read -r f; do
-            local size
-            size=$(stat -f%z "$f" 2>/dev/null || stat --format=%s "$f" 2>/dev/null || echo 0)
-            TOTAL_BYTES=$((TOTAL_BYTES + size))
-            TOTAL_FILES=$((TOTAL_FILES + 1))
-            if [[ "$DRY_RUN" == true ]]; then
-                [[ "$QUIET" == false ]] && echo "  would delete: $f ($(numfmt_size "$size"))"
-            else
-                rm -f "$f"
-                [[ "$QUIET" == false ]] && echo "  deleted: $f ($(numfmt_size "$size"))"
-            fi
-        done
+    local files=()
+    mapfile -t files < <(find "$dir" -maxdepth 1 -type f -print0 2>/dev/null         | xargs -0 ls -t 2>/dev/null         | tail -n "$to_delete")
+    prune_files "${files[@]}"
 }
 
+# Helper: prune files in $dir matching $pattern older than $days days
 prune_older_than() {
     local dir="$1"
     local days="$2"
@@ -82,32 +98,23 @@ prune_older_than() {
     local label="$4"
 
     if [[ ! -d "$dir" ]]; then
-        return
+        return 0
     fi
 
-    local found
-    found=$(find "$dir" -maxdepth 1 -name "$pattern" -type f -mtime +"$days" 2>/dev/null | wc -l | tr -d ' ')
+    local files=()
+    mapfile -d '' -t files < <(find "$dir" -maxdepth 1 -name "$pattern" -type f -mtime +"$days" -print0 2>/dev/null)
 
-    if [[ "$found" -eq 0 ]]; then
-        [[ "$QUIET" == false ]] && echo "[$label] No files older than ${days}d matching '$pattern'. Nothing to prune."
-        return
+    if [[ ${#files[@]} -eq 0 ]]; then
+        if [[ "$QUIET" == false ]]; then
+            echo "[$label] No files older than ${days}d matching '$pattern'. Nothing to prune."
+        fi
+        return 0
     fi
 
-    [[ "$QUIET" == false ]] && echo "[$label] $found files older than ${days}d"
-
-    find "$dir" -maxdepth 1 -name "$pattern" -type f -mtime +"$days" -print0 2>/dev/null \
-        | while IFS= read -r -d '' f; do
-            local size
-            size=$(stat -f%z "$f" 2>/dev/null || stat --format=%s "$f" 2>/dev/null || echo 0)
-            TOTAL_BYTES=$((TOTAL_BYTES + size))
-            TOTAL_FILES=$((TOTAL_FILES + 1))
-            if [[ "$DRY_RUN" == true ]]; then
-                [[ "$QUIET" == false ]] && echo "  would delete: $f ($(numfmt_size "$size"))"
-            else
-                rm -f "$f"
-                [[ "$QUIET" == false ]] && echo "  deleted: $f ($(numfmt_size "$size"))"
-            fi
-        done
+    if [[ "$QUIET" == false ]]; then
+        echo "[$label] ${#files[@]} files older than ${days}d"
+    fi
+    prune_files "${files[@]}"
 }
 
 numfmt_size() {
@@ -191,7 +198,7 @@ if [[ -d "$AGENTS_DIR/releases/local-ci" ]]; then
                     rm -rf "$d"
                     [[ "$QUIET" == false ]] && echo "  deleted: $d (~${local_size}KB)"
                 fi
-            done
+            done < <(find "$AGENTS_DIR/releases/local-ci" -maxdepth 1 -mindepth 1 -type d -print0 2>/dev/null                 | xargs -0 ls -dt 2>/dev/null                 | tail -n "$to_delete_ci")
     else
         [[ "$QUIET" == false ]] && echo "[releases/local-ci] $ci_runs runs — within limit ($keep_ci). Nothing to prune."
     fi
@@ -237,7 +244,7 @@ if [[ -d "$AGENTS_DIR" ]]; then
                     [[ "$QUIET" == false ]] && echo "  deleted: $f"
                 fi
                 TOTAL_FILES=$((TOTAL_FILES + 1))
-            done
+            done < <(find "$AGENTS_DIR" -maxdepth 1 -name "status-dashboard*" -type f -print0 2>/dev/null                 | xargs -0 ls -t 2>/dev/null                 | tail -n "$to_delete_dash")
     fi
 fi
 [[ "$QUIET" == false ]] && echo ""
@@ -256,7 +263,7 @@ if [[ -d "$AGENTS_DIR/archived-worktrees" ]]; then
                     [[ "$QUIET" == false ]] && echo "  deleted: $d"
                 fi
                 TOTAL_FILES=$((TOTAL_FILES + 1))
-            done
+            done < <(find "$AGENTS_DIR/archived-worktrees" -maxdepth 1 -mindepth 1 -type d -mtime +7 -print0 2>/dev/null)
     else
         [[ "$QUIET" == false ]] && echo "[archived-worktrees] No directories older than 7d. Nothing to prune."
     fi
