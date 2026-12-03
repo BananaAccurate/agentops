@@ -178,6 +178,15 @@ prune_older_than "$AGENTS_DIR/opencode-tests" 7 "*.txt" "opencode-tests/summarie
 prune_keep_newest "$AGENTS_DIR/ao/subagent-outputs" 50 "ao/subagent-outputs"
 [[ "$QUIET" == false ]] && echo ""
 
+# --- Policy: ao/packets/ — keep last 50 per queue ---
+# Stop, SubagentStop and PreCompact hooks write one memory packet per event.
+# Nothing has drained pending/ since session-start.sh stopped consuming
+# packets (753b52f4e), so without a cap the queue grows for good.
+for packet_queue in pending consumed quarantine; do
+    prune_keep_newest "$AGENTS_DIR/ao/packets/$packet_queue" 50 "ao/packets/$packet_queue"
+done
+[[ "$QUIET" == false ]] && echo ""
+
 # --- Policy: releases/local-ci/ — keep last 3 runs ---
 # Local CI validation runs dump ~2GB each (scanner output, SBOMs, etc.)
 if [[ -d "$AGENTS_DIR/releases/local-ci" ]]; then

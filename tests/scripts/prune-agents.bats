@@ -51,3 +51,24 @@ teardown() { rm -rf "$TMP"; }
   [ "$status" -eq 0 ]
   [ "$(find .agents/handoff -type f | wc -l | tr -d ' ')" -eq 10 ]
 }
+
+@test "ao/packets queues stay bounded: keep newest 50 in each" {
+  # Stop, SubagentStop and PreCompact hooks write a packet per event, and no
+  # hook drains the queue since session-start stopped consuming packets.
+  for d in pending consumed quarantine; do
+    mkdir -p ".agents/ao/packets/$d"
+    for i in $(seq 1 70); do
+      f=".agents/ao/packets/$d/p$i.json"
+      echo '{}' > "$f"
+      touch -d "$((71 - i)) minutes ago" "$f"
+    done
+  done
+  run bash "$SCRIPT" --execute --quiet
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Files deleted: 83"* ]]
+  for d in pending consumed quarantine; do
+    [ "$(find ".agents/ao/packets/$d" -type f | wc -l | tr -d ' ')" -eq 50 ]
+    [ -f ".agents/ao/packets/$d/p70.json" ]
+    [ ! -f ".agents/ao/packets/$d/p1.json" ]
+  done
+}
